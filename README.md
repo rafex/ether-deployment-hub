@@ -1,5 +1,7 @@
 # Ether Central Publishing Hub
 
+Los repositorios fuente crean releases con bundles Maven y SHA-256 mediante el workflow reutilizable `.github/workflows/build-central-candidate.yml`. Cada 30 minutos el hub detecta releases registrados, los valida, firma los artefactos y los publica en Maven Central; ver [el diseño source-to-Central](docs/artifact-first-publishing.md).
+
 ![GitHub Workflow Status (build main)](https://img.shields.io/github/actions/workflow/status/rafex/ether-deployment-hub/validate-build-on-main.yml?branch=main)
 
 ## Estado en Maven Central
@@ -499,6 +501,8 @@ Incluye:
 - Despliegue en orden estricto de dependencias
 - Generación de Javadoc, fuentes y firmas GPG
 - Actualización automática del manifest tras despliegue exitoso
+
+El piloto source-to-Central cubre el bootstrap de `ether-build-parent:1.0.0` y `ether-http-jetty12:9.6.2`. Ambos repositorios fuente llaman un workflow Java 25 reutilizable; el hub detecta los Releases, firma, publica y abre un PR para registrar la versión confirmada. Solo el hub necesita secretos de GPG y Central. Ver [estado y diseño del piloto](docs/artifact-first-publishing.md).
 
 ---
 
