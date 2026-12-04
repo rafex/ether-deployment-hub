@@ -1,7 +1,5 @@
 # Ether Central Publishing Hub
 
-Los repositorios fuente pueden crear releases firmados y enviar bundles inmutables a Maven Central mediante el workflow reutilizable `.github/workflows/build-central-candidate.yml`. El hub valida cada release con `releases/source-candidates.json` y publica el mismo bundle; ver [el diseño source-to-Central](docs/artifact-first-publishing.md).
-
 ![GitHub Workflow Status (build main)](https://img.shields.io/github/actions/workflow/status/rafex/ether-deployment-hub/validate-build-on-main.yml?branch=main)
 
 ## Estado en Maven Central
@@ -11,7 +9,6 @@ Los repositorios fuente pueden crear releases firmados y enviar bundles inmutabl
 | Modulo | Badge | GroupId | ArtifactId | Desplegado |
 |---|---|---|---|---|
 | ether-parent | ![ether-parent](https://img.shields.io/maven-central/v/dev.rafex.ether.parent/ether-parent) | dev.rafex.ether.parent | ether-parent | si |
-| ether-build-parent | ![ether-build-parent](https://img.shields.io/maven-central/v/dev.rafex.ether.parent/ether-build-parent) | dev.rafex.ether.parent | ether-build-parent | bootstrap 1.0.0 pendiente |
 | ether-config | ![ether-config](https://img.shields.io/maven-central/v/dev.rafex.ether.config/ether-config) | dev.rafex.ether.config | ether-config | si |
 | ether-crypto | ![ether-crypto](https://img.shields.io/maven-central/v/dev.rafex.ether.crypto/ether-crypto) | dev.rafex.ether.crypto | ether-crypto | si |
 | ether-database-core | ![ether-database-core](https://img.shields.io/maven-central/v/dev.rafex.ether.database/ether-database-core) | dev.rafex.ether.database | ether-database-core | si |
@@ -122,8 +119,7 @@ El orden importa — cada módulo necesita que sus dependencias estén en Maven 
 
 ```mermaid
 graph LR
-    P[ether-parent] --> BP[ether-build-parent]
-    P --> CFG[ether-config]
+    P[ether-parent] --> CFG[ether-config]
     P --> DBC[ether-database-core]
     P --> JSON[ether-json]
     P --> OBS[ether-observability-core]
@@ -140,7 +136,7 @@ graph LR
     JSON --> OAI[ether-http-openapi]
     JSON --> CLI[ether-http-client]
 
-    BP --> HJ[ether-http-jetty12]
+    CFG --> HJ[ether-http-jetty12]
     JSON --> HJ
     OBS --> HJ
     HC --> HJ
@@ -503,8 +499,6 @@ Incluye:
 - Despliegue en orden estricto de dependencias
 - Generación de Javadoc, fuentes y firmas GPG
 - Actualización automática del manifest tras despliegue exitoso
-
-El piloto source-to-Central cubre el bootstrap de `ether-build-parent:1.0.0` y `ether-http-jetty12:9.6.2`. Ambos repositorios fuente llaman un workflow Java 25 reutilizable; el hub verifica, publica el bundle y abre un PR para registrar la versión confirmada. Los bundles locales ya se generaron sin subirlos, y las pruebas del adapter pasan; la publicación real requiere integrar estos cambios y configurar los secretos indicados. Ver [estado y diseño del piloto](docs/artifact-first-publishing.md).
 
 ---
 
