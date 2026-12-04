@@ -16,7 +16,7 @@
       "groupId": "dev.rafex.ether.http",
       "artifactId": "ether-http-jetty12",
       "minimumVersion": "9.6.2",
-      "currentVersion": "9.6.1",
+      "currentVersion": "9.6.2",
       "published": true
     }
   ]
