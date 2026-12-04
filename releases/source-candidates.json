@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "modules": [
+    {
+      "name": "ether-build-parent",
+      "repository": "rafex/ether-parent",
+      "groupId": "dev.rafex.ether.parent",
+      "artifactId": "ether-build-parent",
+      "minimumVersion": "1.0.0",
+      "published": false
+    },
+    {
+      "name": "ether-http-jetty12",
+      "repository": "rafex/ether-http-jetty12",
+      "groupId": "dev.rafex.ether.http",
+      "artifactId": "ether-http-jetty12",
+      "minimumVersion": "9.6.2",
+      "currentVersion": "9.6.1",
+      "published": true
+    }
+  ]
+}
