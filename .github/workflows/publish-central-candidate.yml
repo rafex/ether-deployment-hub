@@ -119,7 +119,7 @@ jobs:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
-          ./scripts/sign-central-bundle.sh \
+          bash ./scripts/sign-central-bundle.sh \
             "$RUNNER_TEMP/central-candidate/central-bundle.zip" \
             "$RUNNER_TEMP/central-candidate/central-bundle-signed.zip" \
             "$GNUPGHOME"
