@@ -18,6 +18,15 @@
       "minimumVersion": "9.6.2",
       "currentVersion": "9.6.2",
       "published": true
+    },
+    {
+      "name": "ether-logging-core",
+      "repository": "rafex/ether-logging-core",
+      "groupId": "dev.rafex.ether.logging",
+      "artifactId": "ether-logging-core",
+      "currentVersion": "9.5.7",
+      "published": true,
+      "enabled": false
     }
   ]
 }

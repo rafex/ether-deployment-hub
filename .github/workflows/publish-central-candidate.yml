@@ -1,13 +1,13 @@
-name: Publish source release candidate to Maven Central
+name: Publish source release candidates to Maven Central
 
 on:
   schedule:
-    - cron: "17,47 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
-  pull-requests: write
+  attestations: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -23,69 +23,24 @@ jobs:
       found_candidate: ${{ steps.discover.outputs.found_candidate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Find the next registered GitHub release
+      - name: Discover oldest candidate not yet published to Central
         id: discover
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-          import re
-          import subprocess
-          import sys
-          from pathlib import Path
-
-          manifest = json.loads(Path("releases/source-candidates.json").read_text())
-          def version_tuple(value):
-              return tuple(int(part) for part in value.split("."))
-
-          candidate = None
-          for module in manifest["modules"]:
-              releases = json.loads(subprocess.check_output([
-                  "gh", "api", f"repos/{module['repository']}/releases?per_page=100"
-              ], text=True))
-              releases.sort(key=lambda release: tuple(
-                  int(part) for part in re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", release["tag_name"]).groups()
-              ) if re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", release["tag_name"]) else (0, 0, 0), reverse=True)
-              for release in releases:
-                  match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", release["tag_name"])
-                  if release["draft"] or release["prerelease"] or not match:
-                      continue
-                  version = release["tag_name"][1:]
-                  if version_tuple(version) < version_tuple(module["minimumVersion"]):
-                      continue
-                  if module.get("published") and version_tuple(version) <= version_tuple(module["currentVersion"]):
-                      continue
-                  assets = {asset["name"]: asset for asset in release["assets"]}
-                  bundle = assets.get("central-bundle.zip")
-                  checksum = assets.get("central-bundle.zip.sha256")
-                  if not bundle or not checksum:
-                      continue
-                  candidate = {
-                      "repository": module["repository"],
-                      "module": module["name"],
-                      "tag": release["tag_name"],
-                      "version": version,
-                      "group_id": module["groupId"],
-                      "artifact_id": module["artifactId"],
-                  }
-                  break
-              if candidate:
-                  break
-
-          if candidate:
-              print("found_candidate=true")
-              print("candidate=" + json.dumps(candidate, separators=(",", ":")))
-              print(f"Found {candidate['repository']} {candidate['tag']} for {candidate['module']}.", file=sys.stderr)
-          else:
-              print("found_candidate=false")
-              print("No eligible release candidates found.", file=sys.stderr)
-          PY
+          CANDIDATE="$(python3 scripts/discover-central-candidate.py)"
+          if [[ "$CANDIDATE" == "null" ]]; then
+            echo "found_candidate=false" >> "$GITHUB_OUTPUT"
+            echo "No unpublished candidate is ready."
+          else
+            echo "found_candidate=true" >> "$GITHUB_OUTPUT"
+            echo "candidate=$CANDIDATE" >> "$GITHUB_OUTPUT"
+            echo "Selected candidate: $CANDIDATE"
+          fi
       - name: Stop when there is no candidate
         if: steps.discover.outputs.found_candidate != 'true'
-        run: echo "The registered source repositories have no release newer than the registry."
+        run: echo "All registered release candidates are already published or waiting for a source release."
       - name: Download candidate bundle and checksum
         if: steps.discover.outputs.found_candidate == 'true'
         env:
@@ -100,7 +55,27 @@ jobs:
             --pattern 'central-bundle.zip*' --dir "$RUNNER_TEMP/central-candidate"
           cd "$RUNNER_TEMP/central-candidate"
           sha256sum --check central-bundle.zip.sha256
-      - name: Import central signing key
+          GROUP_ID="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["group_id"])')"
+          ARTIFACT_ID="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["artifact_id"])')"
+          VERSION="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["version"])')"
+          python3 "$GITHUB_WORKSPACE/scripts/validate-central-candidate.py" \
+            "$RUNNER_TEMP/central-candidate/central-bundle.zip" "$GROUP_ID" "$ARTIFACT_ID" "$VERSION"
+      - name: Verify GitHub build provenance
+        if: steps.discover.outputs.found_candidate == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ steps.discover.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          REPOSITORY="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["repository"])')"
+          TAG="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["tag"])')"
+          gh attestation verify "$RUNNER_TEMP/central-candidate/central-bundle.zip" \
+            --repo "$REPOSITORY" \
+            --signer-workflow rafex/ether-deployment-hub/.github/workflows/build-central-candidate.yml \
+            --source-ref refs/heads/main \
+            --deny-self-hosted-runners
+          echo "Verified source build provenance for $REPOSITORY $TAG."
+      - name: Import Central signing key
         if: steps.discover.outputs.found_candidate == 'true'
         env:
           GPG_PRIVATE_KEY_B64: ${{ secrets.GPG_PRIVATE_KEY_B64 }}
@@ -124,6 +99,7 @@ jobs:
             "$RUNNER_TEMP/central-candidate/central-bundle-signed.zip" \
             "$GNUPGHOME"
       - name: Publish signed bundle to Maven Central
+        id: central
         if: steps.discover.outputs.found_candidate == 'true'
         env:
           OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
@@ -139,47 +115,45 @@ jobs:
           ./scripts/publish-central-bundle.sh \
             "$RUNNER_TEMP/central-candidate/central-bundle-signed.zip" \
             "$MODULE-$VERSION" "$GROUP_ID" "$ARTIFACT_ID" "$VERSION"
-      - name: Open manifest update pull request
+      - name: Record immutable publication receipt
         if: steps.discover.outputs.found_candidate == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ steps.discover.outputs.candidate }}
+          DEPLOYMENT_ID: ${{ steps.central.outputs.deployment_id }}
         run: |
           set -euo pipefail
           MODULE="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["module"])')"
           VERSION="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["version"])')"
-          BRANCH="automation/central-candidate-${MODULE}"
-          git fetch origin main
-          git checkout -B "$BRANCH" origin/main
-          python3 - "$MODULE" "$VERSION" <<'PY'
-          import json, sys
-          from pathlib import Path
-          path = Path("releases/source-candidates.json")
-          data = json.loads(path.read_text(encoding="utf-8"))
-          name, version = sys.argv[1:]
-          module = next((item for item in data["modules"] if item["name"] == name), None)
-          if module is None:
-              raise SystemExit(f"module is not registered: {name}")
-          module["published"] = True
-          module["currentVersion"] = version
-          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          TAG="central-published-${MODULE}-v${VERSION}"
+          BUNDLE_SHA256="$(sha256sum "$RUNNER_TEMP/central-candidate/central-bundle.zip" | cut -d' ' -f1)"
+          CENTRAL_BUNDLE_SHA256="$(sha256sum "$RUNNER_TEMP/central-candidate/central-bundle-signed.zip" | cut -d' ' -f1)"
+          export BUNDLE_SHA256
+          export CENTRAL_BUNDLE_SHA256
+          mkdir -p "$RUNNER_TEMP/central-receipt"
+          python3 - "$RUNNER_TEMP/central-receipt/publication-receipt.json" <<'PY'
+          import json, os, sys
+          candidate = json.loads(os.environ["CANDIDATE"])
+          receipt = {
+              "status": "PUBLISHED",
+              "repository": candidate["repository"],
+              "module": candidate["module"],
+              "coordinates": f"{candidate['group_id']}:{candidate['artifact_id']}:{candidate['version']}",
+              "sourceTag": candidate["tag"],
+              "bundleSha256": os.environ["BUNDLE_SHA256"],
+              "centralBundleSha256": os.environ["CENTRAL_BUNDLE_SHA256"],
+              "centralDeploymentId": os.environ.get("DEPLOYMENT_ID", ""),
+              "hubRunId": os.environ["GITHUB_RUN_ID"],
+              "hubRunUrl": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as output:
+              json.dump(receipt, output, indent=2)
+              output.write("\n")
           PY
-          git add releases/source-candidates.json
-          if git diff --cached --quiet; then
-            echo "Candidate registry already reflects $MODULE $VERSION."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore: record $MODULE $VERSION publication"
-          git push --force origin "$BRANCH"
-          OPEN_PR="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
-          if [[ -z "$OPEN_PR" ]]; then
-            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
-              --title "chore: record $MODULE $VERSION in Central" \
-              --body "Central confirmed publication of $MODULE $VERSION. This PR advances the source-candidate registry."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Publication receipt already exists for $MODULE $VERSION."
           else
-            gh pr edit "$OPEN_PR" --repo "$GITHUB_REPOSITORY" \
-              --title "chore: record $MODULE $VERSION in Central" \
-              --body "Central confirmed publication of $MODULE $VERSION. This PR advances the source-candidate registry."
+            gh release create "$TAG" "$RUNNER_TEMP/central-receipt/publication-receipt.json" \
+              --repo "$GITHUB_REPOSITORY" --title "$MODULE $VERSION published to Maven Central" \
+              --notes "Immutable deployment receipt. This version is now visible in Maven Central."
           fi
