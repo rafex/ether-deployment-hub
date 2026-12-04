@@ -11,6 +11,11 @@ on:
         description: Maven POM path relative to the source repository root
         required: true
         type: string
+      bootstrap-parent-ref:
+        description: Optional ether-parent branch to install for pull request builds before the parent reaches Central
+        required: false
+        type: string
+        default: ""
     secrets:
       GPG_PRIVATE_KEY_B64:
         required: false
@@ -36,6 +41,16 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+      - name: Checkout bootstrap build parent
+        if: inputs.bootstrap-parent-ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rafex/ether-parent
+          ref: ${{ inputs.bootstrap-parent-ref }}
+          path: .bootstrap/ether-parent
+      - name: Install bootstrap build parent for pull request verification
+        if: inputs.bootstrap-parent-ref != ''
+        run: mvn -B -ntp -f .bootstrap/ether-parent/ether-build-parent/pom.xml clean install -DskipTests
       - name: Verify with Java 25
         env:
           POM_PATH: ${{ inputs.pom-path }}
