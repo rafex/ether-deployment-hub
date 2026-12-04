@@ -2,17 +2,19 @@
 
 ## Diseño
 
-Cada repositorio fuente compila y prueba con Java 25 usando el workflow reutilizable del hub. Al crear un tag estable `vX.Y.Z`, el productor firma los artefactos, crea un bundle de Maven Central sin subirlo desde el repositorio fuente y adjunta el ZIP a un GitHub Release. Después envía al hub solo el repo, módulo, tag, versión y SHA-256.
+Cada repositorio fuente compila y verifica con Java 25 usando el workflow reutilizable del hub. Al crear un tag estable `vX.Y.Z`, el productor crea un bundle Maven sin subirlo a Central y lo adjunta, junto con su SHA-256, a un GitHub Release inmutable.
 
-El hub mantiene la allowlist de productores y los GAV en `releases/source-candidates.json`, descarga el ZIP inmutable del release, valida el hash, la firma y las coordenadas dentro del POM, y publica el bundle sin cambios por la Central Publisher Portal API. El hub no compila ni firma artefactos. Tras confirmar la publicación, abre un PR que actualiza la versión publicada del registro.
+El hub consulta periódicamente los releases de los repositorios permitidos en `releases/source-candidates.json`. Valida el tag, la versión, el bundle, su checksum y las coordenadas Maven. El propio hub firma los artefactos con su llave GPG y publica el bundle firmado mediante Central Publisher Portal API. Tras confirmar `PUBLISHED`, abre un PR para registrar la versión.
+
+La firma y las credenciales de Central permanecen en el hub. Los repositorios fuente no necesitan llaves GPG, contraseñas, PAT ni secretos para avisar al hub.
 
 ## Orden de bootstrap
 
-1. Publicar `ether-parent:9.6.7` ya existente como padre de metadatos.
-2. Publicar `ether-build-parent:1.0.0` desde `rafex/ether-parent`. Este POM concentra Java 25, plugins, dependencias y configuración de firma/publicación.
+1. `ether-parent:9.6.7` ya está publicado y es el padre de metadatos.
+2. Publicar `ether-build-parent:1.0.0` desde `rafex/ether-parent`.
 3. Publicar `ether-http-jetty12:9.6.2` desde su repositorio fuente, usando `ether-build-parent:1.0.0`.
 
-El hub conserva subtrees para los releases actuales y su inventario. Los nuevos releases source-to-Central ya no dependen de incorporar el código fuente al hub para compilar.
+El hub conserva subtrees para los releases actuales y su inventario. Estos nuevos releases no dependen de incorporar el código fuente al hub para compilar.
 
 ## Flujo
 
@@ -22,41 +24,37 @@ sequenceDiagram
     participant Release as GitHub Release
     participant Hub as ether-deployment-hub
     participant Central as Maven Central Portal
-    Source->>Source: Java 25, pruebas, firma y bundle
-    Source->>Release: adjunta central-bundle.zip
-    Source->>Hub: repository_dispatch + versión + SHA-256
-    Hub->>Release: descarga el bundle del tag
-    Hub->>Hub: valida allowlist, GAV y SHA-256
-    Hub->>Central: carga el bundle sin modificar
+    Source->>Source: Java 25, pruebas y bundle sin publicar
+    Source->>Release: central-bundle.zip + SHA-256
+    Hub->>Release: busca releases registrados cada 30 minutos
+    Hub->>Hub: valida allowlist, tag, GAV y SHA-256
+    Hub->>Hub: firma artefactos con llave central
+    Hub->>Central: carga el bundle firmado
     Central-->>Hub: valida y publica automáticamente
     Hub->>Hub: abre PR para registrar la versión publicada
 ```
 
-## Repositorios y credenciales
+## Credenciales
 
-En cada repositorio fuente (`rafex/ether-parent` y `rafex/ether-http-jetty12`) se configura:
+Solo el hub requiere estos secretos:
 
-- `GPG_PRIVATE_KEY_B64`: llave privada ASCII-armored codificada en Base64.
-- `MAVEN_GPG_PASSPHRASE`: passphrase de la llave.
-- `HUB_DISPATCH_TOKEN`: GitHub App token o fine-grained PAT con permiso `contents:write` sobre `rafex/ether-deployment-hub`.
+- `GPG_PRIVATE_KEY_B64` y `MAVEN_GPG_PASSPHRASE` para firmar los artefactos.
+- `OSSRH_USERNAME` y `OSSRH_PASSWORD` para publicar en Central Publisher Portal.
 
-En el hub:
-
-- `OSSRH_USERNAME` y `OSSRH_PASSWORD`: token de usuario del Central Publisher Portal.
-
-El evento no transporta credenciales ni el ZIP. La publicación automática solo ocurre después de validar la allowlist, el tag, la versión, las coordenadas y el checksum.
+Los workflows de origen solo requieren su `GITHUB_TOKEN` para adjuntar assets al release del propio repositorio.
 
 ## Idempotencia y recuperación
 
 - Una versión estable no se puede reemplazar en Maven Central.
-- El publicador detecta primero si el POM ya está en Central y espera el estado final del deployment Portal.
-- Si Central rechaza el bundle, el job queda fallido con los errores del deployment; el release de GitHub conserva el ZIP para diagnóstico.
-- `releases/source-candidates.json` separa el intake source-to-Central del planificador legacy basado en subtrees. Así el módulo bootstrap no queda programado por error en cada release legacy.
-- Después de publicar, el hub abre o actualiza un PR del registro source-candidates con la versión confirmada en Central.
+- El hub valida el checksum del asset antes de firmar y valida las coordenadas del POM antes de publicar.
+- Si el POM ya está en Central, el publicador trata la operación como completada y continúa actualizando el registro.
+- Si Central rechaza el bundle, el job queda fallido con los errores del deployment; el release de GitHub conserva el bundle original para diagnóstico.
+- `releases/source-candidates.json` separa este intake del planificador legacy basado en subtrees.
+- Tras publicar, el hub abre o actualiza un PR con la versión confirmada. Ese PR debe integrarse antes de considerar registrada la siguiente versión.
 
 ## Validación local
 
-El adapter ya pasó `mvn clean verify` con Temurin 25 y se generó su bundle con `-DskipUpload=true`. Esta prueba no firma ni publica; la firma real se ejecuta solo en GitHub con los secretos del repositorio.
+El adapter pasó `mvn clean verify` con Temurin 25 y el bundle local se generó con `-DskipUpload=true`. La publicación real solo ocurre en GitHub Actions después de que el hub detecta el release.
 
 ## Referencias
 
