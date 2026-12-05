@@ -60,7 +60,9 @@ jobs:
           cache: maven
       - name: Install matching ether-parent POM
         if: inputs.module != 'ether-parent'
-        run: bash hub/scripts/install-candidate-parent.sh hub "$RUNNER_TEMP/candidate-parent"
+        env:
+          MODULE_POM: ${{ inputs.pom-path }}
+        run: bash hub/scripts/install-candidate-parent.sh hub "$RUNNER_TEMP/candidate-parent" "$GITHUB_WORKSPACE" "$MODULE_POM"
       - name: Verify with Java 25
         env:
           POM_PATH: ${{ inputs.pom-path }}
@@ -99,7 +101,9 @@ jobs:
           cache: maven
       - name: Install matching ether-parent POM
         if: inputs.module != 'ether-parent'
-        run: bash hub/scripts/install-candidate-parent.sh hub "$RUNNER_TEMP/candidate-parent"
+        env:
+          MODULE_POM: ${{ inputs.pom-path }}
+        run: bash hub/scripts/install-candidate-parent.sh hub "$RUNNER_TEMP/candidate-parent" "$GITHUB_WORKSPACE" "$MODULE_POM"
       - name: Calculate next SemVer from Conventional Commits
         id: version
         env:

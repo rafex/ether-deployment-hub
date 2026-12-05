@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-HUB_ROOT="${1:?Usage: install-candidate-parent.sh <hub-checkout> <work-directory>}"
-WORK_DIRECTORY="${2:?Usage: install-candidate-parent.sh <hub-checkout> <work-directory>}"
+HUB_ROOT="${1:?Usage: install-candidate-parent.sh <hub-checkout> <work-directory> <workspace-root> <module-pom>}"
+WORK_DIRECTORY="${2:?Usage: install-candidate-parent.sh <hub-checkout> <work-directory> <workspace-root> <module-pom>}"
+WORKSPACE_ROOT="${3:?Usage: install-candidate-parent.sh <hub-checkout> <work-directory> <workspace-root> <module-pom>}"
+MODULE_POM="${4:?Usage: install-candidate-parent.sh <hub-checkout> <work-directory> <workspace-root> <module-pom>}"
 SOURCE_POM="$HUB_ROOT/ether-parent/ether-parent/pom.xml"
 REGISTRY="$HUB_ROOT/releases/source-candidates.json"
 TARGET_POM="$WORK_DIRECTORY/ether-parent/pom.xml"
+MODULE_POM_DIRECTORY="$(dirname "$WORKSPACE_ROOT/$MODULE_POM")"
+RELATIVE_PARENT_POM="$MODULE_POM_DIRECTORY/../../ether-parent/ether-parent/pom.xml"
 
 [[ -r "$SOURCE_POM" ]] || { echo "ether-parent POM not found: $SOURCE_POM" >&2; exit 1; }
 [[ -r "$REGISTRY" ]] || { echo "Source candidate registry not found: $REGISTRY" >&2; exit 1; }
@@ -50,5 +54,6 @@ for item in updated:
     print(item)
 PY
 
-mvn -B -ntp org.apache.maven.plugins:maven-install-plugin:3.1.3:install-file \
-  -Dfile="$TARGET_POM" -DpomFile="$TARGET_POM"
+mkdir -p "$(dirname "$RELATIVE_PARENT_POM")"
+cp "$TARGET_POM" "$RELATIVE_PARENT_POM"
+echo "Installed the prepared parent POM at the module's declared relativePath."
