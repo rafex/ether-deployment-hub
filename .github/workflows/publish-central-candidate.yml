@@ -79,25 +79,19 @@ jobs:
         if: steps.discover.outputs.found_candidate == 'true'
         env:
           GPG_PRIVATE_KEY_B64: ${{ secrets.GPG_PRIVATE_KEY_B64 }}
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
           : "${GPG_PRIVATE_KEY_B64:?GPG_PRIVATE_KEY_B64 must be configured in the hub}"
-          : "${MAVEN_GPG_PASSPHRASE:?MAVEN_GPG_PASSPHRASE must be configured in the hub}"
           export GNUPGHOME="$RUNNER_TEMP/central-publisher-gnupg"
           mkdir -m 700 "$GNUPGHOME"
           printf '%s' "$GPG_PRIVATE_KEY_B64" | base64 --decode | gpg --batch --import
           echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
-      - name: Sign bundle in the deployment hub
+      - name: Verify module GPG signatures
         if: steps.discover.outputs.found_candidate == 'true'
-        env:
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
-          bash ./scripts/sign-central-bundle.sh \
-            "$RUNNER_TEMP/central-candidate/central-bundle.zip" \
-            "$RUNNER_TEMP/central-candidate/central-bundle-signed.zip" \
-            "$GNUPGHOME"
+          bash ./scripts/verify-central-bundle-signatures.sh \
+            "$RUNNER_TEMP/central-candidate/central-bundle.zip"
       - name: Publish signed bundle to Maven Central
         id: central
         if: steps.discover.outputs.found_candidate == 'true'
@@ -113,7 +107,7 @@ jobs:
           ARTIFACT_ID="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["artifact_id"])')"
           chmod +x ./scripts/publish-central-bundle.sh
           ./scripts/publish-central-bundle.sh \
-            "$RUNNER_TEMP/central-candidate/central-bundle-signed.zip" \
+            "$RUNNER_TEMP/central-candidate/central-bundle.zip" \
             "$MODULE-$VERSION" "$GROUP_ID" "$ARTIFACT_ID" "$VERSION"
       - name: Record immutable publication receipt
         if: steps.discover.outputs.found_candidate == 'true'
@@ -127,7 +121,7 @@ jobs:
           VERSION="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["version"])')"
           TAG="central-published-${MODULE}-v${VERSION}"
           BUNDLE_SHA256="$(sha256sum "$RUNNER_TEMP/central-candidate/central-bundle.zip" | cut -d' ' -f1)"
-          CENTRAL_BUNDLE_SHA256="$(sha256sum "$RUNNER_TEMP/central-candidate/central-bundle-signed.zip" | cut -d' ' -f1)"
+          CENTRAL_BUNDLE_SHA256="$BUNDLE_SHA256"
           export BUNDLE_SHA256
           export CENTRAL_BUNDLE_SHA256
           mkdir -p "$RUNNER_TEMP/central-receipt"

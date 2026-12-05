@@ -15,6 +15,11 @@ on:
         description: Latest version already published before automatic release calculation
         required: true
         type: string
+    secrets:
+      GPG_PRIVATE_KEY_B64:
+        required: false
+      MAVEN_GPG_PASSPHRASE:
+        required: false
 
 permissions:
   contents: read
@@ -62,6 +67,19 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+      - name: Import module GPG signing key
+        env:
+          GPG_PRIVATE_KEY_B64: ${{ secrets.GPG_PRIVATE_KEY_B64 }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${GPG_PRIVATE_KEY_B64:?GPG_PRIVATE_KEY_B64 must be configured in this module repository}"
+          : "${MAVEN_GPG_PASSPHRASE:?MAVEN_GPG_PASSPHRASE must be configured in this module repository}"
+          export GNUPGHOME="$RUNNER_TEMP/module-signing-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s' "$GPG_PRIVATE_KEY_B64" | base64 --decode | gpg --batch --import
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "MAVEN_GPG_PASSPHRASE=$MAVEN_GPG_PASSPHRASE" >> "$GITHUB_ENV"
       - name: Calculate next SemVer from Conventional Commits
         id: version
         env:
@@ -124,7 +142,8 @@ jobs:
         if: steps.version.outputs.release_required == 'true'
         env:
           POM_PATH: ${{ inputs.pom-path }}
-        run: mvn -B -ntp -f "$POM_PATH" -Pdeploy clean source:jar javadoc:jar deploy -DskipUpload=true -Dgpg.skip=true -DskipTests
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: mvn -B -ntp -f "$POM_PATH" -Pdeploy clean source:jar javadoc:jar deploy -DskipUpload=true -Dgpg.passphrase="$MAVEN_GPG_PASSPHRASE" -DskipTests
       - name: Validate candidate identity and bundle
         if: steps.version.outputs.release_required == 'true'
         id: metadata
@@ -151,6 +170,22 @@ jobs:
           BUNDLE="$(dirname "$POM_PATH")/target/central-publishing/central-bundle.zip"
           [[ -s "$BUNDLE" ]]
           unzip -tq "$BUNDLE" >/dev/null
+          python3 - "$BUNDLE" <<'PY'
+          import sys
+          import zipfile
+
+          bundle = sys.argv[1]
+          with zipfile.ZipFile(bundle) as archive:
+              names = set(archive.namelist())
+          artifacts = [
+              name for name in names
+              if name.endswith((".pom", ".jar", ".war", ".zip"))
+              and not name.endswith(".asc")
+          ]
+          missing = sorted(name for name in artifacts if f"{name}.asc" not in names)
+          if not artifacts or missing:
+              raise SystemExit(f"Central bundle contains unsigned artifacts: {missing or 'no Maven artifacts found'}")
+          PY
           SHA256="$(sha256sum "$BUNDLE" | cut -d' ' -f1)"
           printf '%s  %s\n' "$SHA256" "$(basename "$BUNDLE")" > "${BUNDLE}.sha256"
           {
