@@ -13,17 +13,19 @@ def fail(message: str) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 5:
-        raise SystemExit("Usage: validate-central-candidate.py <bundle.zip> <group-id> <artifact-id> <version>")
-    bundle, group_id, artifact_id, version = sys.argv[1:]
+    if len(sys.argv) not in (5, 6):
+        raise SystemExit("Usage: validate-central-candidate.py <bundle.zip> <group-id> <artifact-id> <version> [packaging]")
+    bundle, group_id, artifact_id, version = sys.argv[1:5]
+    packaging = sys.argv[5] if len(sys.argv) == 6 else "jar"
     expected_dir = f"{group_id.replace('.', '/')}/{artifact_id}/{version}/"
     expected_pom = f"{expected_dir}{artifact_id}-{version}.pom"
-    required = {
-        expected_pom,
-        f"{expected_dir}{artifact_id}-{version}.jar",
-        f"{expected_dir}{artifact_id}-{version}-sources.jar",
-        f"{expected_dir}{artifact_id}-{version}-javadoc.jar",
-    }
+    required = {expected_pom}
+    if packaging != "pom":
+        required.update({
+            f"{expected_dir}{artifact_id}-{version}.jar",
+            f"{expected_dir}{artifact_id}-{version}-sources.jar",
+            f"{expected_dir}{artifact_id}-{version}-javadoc.jar",
+        })
 
     try:
         with zipfile.ZipFile(bundle) as archive:
@@ -48,6 +50,9 @@ def main() -> None:
             expected = (group_id, artifact_id, version)
             if actual != expected:
                 fail(f"POM coordinates {actual} do not match {expected}")
+            actual_packaging = next((item.text for item in root if item.tag.rsplit("}", 1)[-1] == "packaging"), "jar")
+            if actual_packaging != packaging:
+                fail(f"POM packaging {actual_packaging} does not match {packaging}")
             for metadata in ("name", "description", "url", "licenses", "developers", "scm"):
                 if not any(item.tag.rsplit("}", 1)[-1] == metadata for item in root):
                     fail(f"POM is missing required Central metadata: {metadata}")

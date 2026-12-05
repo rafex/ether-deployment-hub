@@ -2,7 +2,7 @@
 set -euo pipefail
 
 FINGERPRINT="${1:?Usage: provision-module-gpg-secrets.sh <GPG-primary-fingerprint>}"
-MANIFEST="${2:-releases/manifest.json}"
+MANIFEST="${2:-releases/source-candidates.json}"
 
 command -v gh >/dev/null || { echo "GitHub CLI (gh) is required." >&2; exit 1; }
 command -v gpg >/dev/null || { echo "GnuPG (gpg) is required." >&2; exit 1; }
@@ -37,9 +37,9 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as manifest_file:
     manifest = json.load(manifest_file)
 for module in manifest["modules"]:
-    name = module.get("name")
-    if name:
-        print(f"rafex/{name}")
+    repository = module.get("repository")
+    if repository:
+        print(repository)
 PY
 )
 

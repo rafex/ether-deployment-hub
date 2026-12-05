@@ -58,8 +58,9 @@ jobs:
           GROUP_ID="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["group_id"])')"
           ARTIFACT_ID="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["artifact_id"])')"
           VERSION="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"])["version"])')"
+          PACKAGING="$(python3 -c 'import json,os; print(json.loads(os.environ["CANDIDATE"]).get("packaging", "jar"))')"
           python3 "$GITHUB_WORKSPACE/scripts/validate-central-candidate.py" \
-            "$RUNNER_TEMP/central-candidate/central-bundle.zip" "$GROUP_ID" "$ARTIFACT_ID" "$VERSION"
+            "$RUNNER_TEMP/central-candidate/central-bundle.zip" "$GROUP_ID" "$ARTIFACT_ID" "$VERSION" "$PACKAGING"
       - name: Verify GitHub build provenance
         if: steps.discover.outputs.found_candidate == 'true'
         env:

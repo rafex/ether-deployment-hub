@@ -104,6 +104,7 @@ def main() -> int:
                 "version": version,
                 "group_id": module["groupId"],
                 "artifact_id": module["artifactId"],
+                "packaging": module.get("packaging", "jar"),
             }, separators=(",", ":")))
             return 0
 

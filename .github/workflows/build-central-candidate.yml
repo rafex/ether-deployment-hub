@@ -7,6 +7,15 @@ on:
         description: Module name registered in the deployment hub manifest
         required: true
         type: string
+      artifact-id:
+        description: Maven artifactId declared by the module POM
+        required: true
+        type: string
+      artifact-packaging:
+        description: Maven packaging type (jar or pom)
+        required: false
+        default: jar
+        type: string
       pom-path:
         description: Maven POM path relative to the source repository root
         required: true
@@ -67,19 +76,6 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
-      - name: Import module GPG signing key
-        env:
-          GPG_PRIVATE_KEY_B64: ${{ secrets.GPG_PRIVATE_KEY_B64 }}
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          : "${GPG_PRIVATE_KEY_B64:?GPG_PRIVATE_KEY_B64 must be configured in this module repository}"
-          : "${MAVEN_GPG_PASSPHRASE:?MAVEN_GPG_PASSPHRASE must be configured in this module repository}"
-          export GNUPGHOME="$RUNNER_TEMP/module-signing-gnupg"
-          mkdir -m 700 "$GNUPGHOME"
-          printf '%s' "$GPG_PRIVATE_KEY_B64" | base64 --decode | gpg --batch --import
-          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
-          echo "MAVEN_GPG_PASSPHRASE=$MAVEN_GPG_PASSPHRASE" >> "$GITHUB_ENV"
       - name: Calculate next SemVer from Conventional Commits
         id: version
         env:
@@ -132,6 +128,19 @@ jobs:
       - name: Stop when changes do not require a release
         if: steps.version.outputs.release_required != 'true'
         run: echo "No SemVer release candidate is needed for this push."
+      - name: Import module GPG signing key
+        if: steps.version.outputs.release_required == 'true'
+        env:
+          GPG_PRIVATE_KEY_B64: ${{ secrets.GPG_PRIVATE_KEY_B64 }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${GPG_PRIVATE_KEY_B64:?GPG_PRIVATE_KEY_B64 must be configured in this module repository}"
+          : "${MAVEN_GPG_PASSPHRASE:?MAVEN_GPG_PASSPHRASE must be configured in this module repository}"
+          export GNUPGHOME="$RUNNER_TEMP/module-signing-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s' "$GPG_PRIVATE_KEY_B64" | base64 --decode | gpg --batch --import
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
       - name: Set release version in the isolated build checkout
         if: steps.version.outputs.release_required == 'true'
         env:
@@ -142,26 +151,38 @@ jobs:
         if: steps.version.outputs.release_required == 'true'
         env:
           POM_PATH: ${{ inputs.pom-path }}
+          ARTIFACT_PACKAGING: ${{ inputs.artifact-packaging }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-        run: mvn -B -ntp -f "$POM_PATH" -Pdeploy clean source:jar javadoc:jar deploy -DskipUpload=true -Dgpg.passphrase="$MAVEN_GPG_PASSPHRASE" -DskipTests
+        run: |
+          set -euo pipefail
+          if [[ "$ARTIFACT_PACKAGING" == "pom" ]]; then
+            mvn -B -ntp -f "$POM_PATH" -Pdeploy clean deploy \
+              -DskipUpload=true -Dgpg.passphrase="$MAVEN_GPG_PASSPHRASE" -DskipTests
+          else
+            mvn -B -ntp -f "$POM_PATH" -Pdeploy clean source:jar javadoc:jar deploy \
+              -DskipUpload=true -Dgpg.passphrase="$MAVEN_GPG_PASSPHRASE" -DskipTests
+          fi
       - name: Validate candidate identity and bundle
         if: steps.version.outputs.release_required == 'true'
         id: metadata
         env:
           MODULE: ${{ inputs.module }}
+          ARTIFACT_ID: ${{ inputs.artifact-id }}
+          ARTIFACT_PACKAGING: ${{ inputs.artifact-packaging }}
           POM_PATH: ${{ inputs.pom-path }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          python3 - "$POM_PATH" "$MODULE" "$VERSION" <<'PY'
+          python3 - "$POM_PATH" "$ARTIFACT_ID" "$ARTIFACT_PACKAGING" "$VERSION" <<'PY'
           import sys
           from xml.etree import ElementTree
-          pom_path, expected_artifact, expected_version = sys.argv[1:]
+          pom_path, expected_artifact, expected_packaging, expected_version = sys.argv[1:]
           root = ElementTree.parse(pom_path).getroot()
           def direct_text(name):
               return next((item.text for item in root if item.tag.rsplit("}", 1)[-1] == name), None)
-          actual = (direct_text("artifactId"), direct_text("version"))
-          expected = (expected_artifact, expected_version)
+          packaging = direct_text("packaging") or "jar"
+          actual = (direct_text("artifactId"), packaging, direct_text("version"))
+          expected = (expected_artifact, expected_packaging, expected_version)
           if actual != expected:
               raise SystemExit(f"POM identity mismatch: {actual} != {expected}")
           if not direct_text("groupId"):
@@ -175,13 +196,19 @@ jobs:
           import zipfile
 
           bundle = sys.argv[1]
+          artifact_id = "${{ inputs.artifact-id }}"
+          version = "${{ steps.version.outputs.version }}"
+          packaging = "${{ inputs.artifact-packaging }}"
           with zipfile.ZipFile(bundle) as archive:
               names = set(archive.namelist())
-          artifacts = [
-              name for name in names
-              if name.endswith((".pom", ".jar", ".war", ".zip"))
-              and not name.endswith(".asc")
-          ]
+          if packaging == "pom":
+              artifacts = [name for name in names if name.endswith(f"/{artifact_id}-{version}.pom")]
+          else:
+              artifacts = [
+                  name for name in names
+                  if name.endswith((".pom", ".jar", ".war", ".zip"))
+                  and not name.endswith(".asc")
+              ]
           missing = sorted(name for name in artifacts if f"{name}.asc" not in names)
           if not artifacts or missing:
               raise SystemExit(f"Central bundle contains unsigned artifacts: {missing or 'no Maven artifacts found'}")
