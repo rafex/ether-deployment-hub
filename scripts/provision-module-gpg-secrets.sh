@@ -27,7 +27,7 @@ IFS= read -r -s -p "Signing-key passphrase (hidden): " passphrase </dev/tty
 printf '\n' >/dev/tty
 [[ -n "$passphrase" ]] || { echo "The passphrase cannot be empty." >&2; exit 1; }
 
-private_key_b64="$(gpg --batch --armor --export-secret-keys "$FINGERPRINT" | base64 | tr -d '\n')"
+private_key_b64="$(printf '%s' "$passphrase" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --armor --export-secret-keys "$FINGERPRINT" | base64 | tr -d '\n')"
 [[ -n "$private_key_b64" ]] || { echo "Could not export the private key." >&2; exit 1; }
 
 mapfile -t repositories < <(python3 - "$MANIFEST" <<'PY'
