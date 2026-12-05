@@ -15,9 +15,9 @@ mkdir -p "$(dirname "$TARGET_POM")"
 
 python3 - "$SOURCE_POM" "$REGISTRY" "$TARGET_POM" "$WORKSPACE_ROOT" "$MODULE_POM" <<'PY'
 import json
+import os
 import pathlib
 import re
-import shutil
 import sys
 import xml.etree.ElementTree as ET
 
@@ -64,12 +64,17 @@ if (parent_fields.get("groupId"), parent_fields.get("artifactId")) != (
     "ether-parent",
 ):
     raise SystemExit("The module POM does not use the expected ether-parent coordinates.")
-relative_path = parent_fields.get("relativePath")
-if not relative_path:
-    raise SystemExit("The module POM has no relativePath for ether-parent.")
-relative_parent_pom = (pathlib.Path(workspace_root) / module_pom).parent / relative_path
-relative_parent_pom = relative_parent_pom.resolve()
-relative_parent_pom.parent.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(target_pom, relative_parent_pom)
-print(f"Installed the prepared parent POM at {relative_parent_pom}.")
+relative_path_node = next(
+    (node for node in module_parent if local(node) == "relativePath"), None
+)
+if relative_path_node is None:
+    relative_path_node = ET.SubElement(module_parent, "relativePath")
+module_pom_path = (pathlib.Path(workspace_root) / module_pom).resolve()
+target_pom_path = pathlib.Path(target_pom).resolve()
+relative_path_node.text = os.path.relpath(
+    target_pom_path, start=module_pom_path.parent
+)
+ET.register_namespace("", "http://maven.apache.org/POM/4.0.0")
+module_tree.write(module_pom_path, encoding="UTF-8", xml_declaration=True)
+print(f"Pointed the module POM to the prepared parent at {relative_path_node.text}.")
 PY
