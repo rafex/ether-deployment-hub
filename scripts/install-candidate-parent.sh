@@ -8,20 +8,20 @@ MODULE_POM="${4:?Usage: install-candidate-parent.sh <hub-checkout> <work-directo
 SOURCE_POM="$HUB_ROOT/ether-parent/ether-parent/pom.xml"
 REGISTRY="$HUB_ROOT/releases/source-candidates.json"
 TARGET_POM="$WORK_DIRECTORY/ether-parent/pom.xml"
-MODULE_POM_DIRECTORY="$(dirname "$WORKSPACE_ROOT/$MODULE_POM")"
-RELATIVE_PARENT_POM="$MODULE_POM_DIRECTORY/../../ether-parent/ether-parent/pom.xml"
 
 [[ -r "$SOURCE_POM" ]] || { echo "ether-parent POM not found: $SOURCE_POM" >&2; exit 1; }
 [[ -r "$REGISTRY" ]] || { echo "Source candidate registry not found: $REGISTRY" >&2; exit 1; }
 mkdir -p "$(dirname "$TARGET_POM")"
 
-python3 - "$SOURCE_POM" "$REGISTRY" "$TARGET_POM" <<'PY'
+python3 - "$SOURCE_POM" "$REGISTRY" "$TARGET_POM" "$WORKSPACE_ROOT" "$MODULE_POM" <<'PY'
 import json
+import pathlib
 import re
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 
-source_pom, registry_path, target_pom = sys.argv[1:]
+source_pom, registry_path, target_pom, workspace_root, module_pom = sys.argv[1:]
 tree = ET.parse(source_pom)
 root = tree.getroot()
 ET.register_namespace("", "http://maven.apache.org/POM/4.0.0")
@@ -52,8 +52,24 @@ tree.write(target_pom, encoding="UTF-8", xml_declaration=True)
 print(f"Prepared ether-parent POM with {len(updated)} published module versions.")
 for item in updated:
     print(item)
-PY
 
-mkdir -p "$(dirname "$RELATIVE_PARENT_POM")"
-cp "$TARGET_POM" "$RELATIVE_PARENT_POM"
-echo "Installed the prepared parent POM at the module's declared relativePath."
+module_tree = ET.parse(pathlib.Path(workspace_root) / module_pom)
+module_root = module_tree.getroot()
+module_parent = next((node for node in module_root if local(node) == "parent"), None)
+if module_parent is None:
+    raise SystemExit("The module POM has no parent declaration.")
+parent_fields = {local(node): (node.text or "").strip() for node in module_parent}
+if (parent_fields.get("groupId"), parent_fields.get("artifactId")) != (
+    "dev.rafex.ether.parent",
+    "ether-parent",
+):
+    raise SystemExit("The module POM does not use the expected ether-parent coordinates.")
+relative_path = parent_fields.get("relativePath")
+if not relative_path:
+    raise SystemExit("The module POM has no relativePath for ether-parent.")
+relative_parent_pom = (pathlib.Path(workspace_root) / module_pom).parent / relative_path
+relative_parent_pom = relative_parent_pom.resolve()
+relative_parent_pom.parent.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(target_pom, relative_parent_pom)
+print(f"Installed the prepared parent POM at {relative_parent_pom}.")
+PY
