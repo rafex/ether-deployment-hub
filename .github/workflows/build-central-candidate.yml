@@ -42,6 +42,55 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Resolve module parent from Maven Central
+        env:
+          POM_PATH: ${{ inputs.pom-path }}
+        run: |
+          python3 - "$POM_PATH" <<'PY'
+          import re
+          import sys
+          import urllib.request
+          import xml.etree.ElementTree as ET
+
+          path = sys.argv[1]
+          source = open(path, encoding="utf-8").read()
+          root = ET.fromstring(source)
+          local = lambda node: node.tag.rsplit("}", 1)[-1]
+          parent = next((node for node in root if local(node) == "parent"), None)
+          if parent is None:
+              raise SystemExit("The module POM has no parent.")
+          fields = {local(node): (node.text or "").strip() for node in parent}
+          if (fields.get("groupId"), fields.get("artifactId")) != ("dev.rafex.ether.parent", "ether-parent"):
+              print("The module does not use ether-parent; keeping its declared parent.")
+              raise SystemExit(0)
+          metadata = "https://repo.maven.apache.org/maven2/dev/rafex/ether/parent/ether-parent/maven-metadata.xml"
+          with urllib.request.urlopen(metadata, timeout=30) as response:
+              metadata_root = ET.fromstring(response.read())
+          versions = [
+              (tuple(map(int, match.groups())), match.group(0))
+              for item in metadata_root.iter()
+              if local(item) == "version" and item.text
+              if (match := re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", item.text.strip()))
+          ]
+          if not versions:
+              raise SystemExit("No stable ether-parent version was found in Maven Central metadata.")
+          stable = max(versions)[1]
+          block = re.search(r"<parent(?:\s[^>]*)?>.*?</parent>", source, re.S)
+          if block is None:
+              raise SystemExit("Could not locate the POM parent block.")
+          updated = re.sub(
+              r"(<version(?:\s[^>]*)?>).*?(</version>)",
+              lambda match: f"{match.group(1)}{stable}{match.group(2)}",
+              block.group(0),
+              count=1,
+              flags=re.S,
+          )
+          if updated == block.group(0):
+              raise SystemExit("Could not update ether-parent version in the module POM.")
+          source = source[:block.start()] + updated + source[block.end():]
+          open(path, "w", encoding="utf-8").write(source)
+          print(f"Using published ether-parent {stable} instead of {fields.get('version')}.")
+          PY
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
@@ -71,6 +120,55 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Resolve module parent from Maven Central
+        env:
+          POM_PATH: ${{ inputs.pom-path }}
+        run: |
+          python3 - "$POM_PATH" <<'PY'
+          import re
+          import sys
+          import urllib.request
+          import xml.etree.ElementTree as ET
+
+          path = sys.argv[1]
+          source = open(path, encoding="utf-8").read()
+          root = ET.fromstring(source)
+          local = lambda node: node.tag.rsplit("}", 1)[-1]
+          parent = next((node for node in root if local(node) == "parent"), None)
+          if parent is None:
+              raise SystemExit("The module POM has no parent.")
+          fields = {local(node): (node.text or "").strip() for node in parent}
+          if (fields.get("groupId"), fields.get("artifactId")) != ("dev.rafex.ether.parent", "ether-parent"):
+              print("The module does not use ether-parent; keeping its declared parent.")
+              raise SystemExit(0)
+          metadata = "https://repo.maven.apache.org/maven2/dev/rafex/ether/parent/ether-parent/maven-metadata.xml"
+          with urllib.request.urlopen(metadata, timeout=30) as response:
+              metadata_root = ET.fromstring(response.read())
+          versions = [
+              (tuple(map(int, match.groups())), match.group(0))
+              for item in metadata_root.iter()
+              if local(item) == "version" and item.text
+              if (match := re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", item.text.strip()))
+          ]
+          if not versions:
+              raise SystemExit("No stable ether-parent version was found in Maven Central metadata.")
+          stable = max(versions)[1]
+          block = re.search(r"<parent(?:\s[^>]*)?>.*?</parent>", source, re.S)
+          if block is None:
+              raise SystemExit("Could not locate the POM parent block.")
+          updated = re.sub(
+              r"(<version(?:\s[^>]*)?>).*?(</version>)",
+              lambda match: f"{match.group(1)}{stable}{match.group(2)}",
+              block.group(0),
+              count=1,
+              flags=re.S,
+          )
+          if updated == block.group(0):
+              raise SystemExit("Could not update ether-parent version in the module POM.")
+          source = source[:block.start()] + updated + source[block.end():]
+          open(path, "w", encoding="utf-8").write(source)
+          print(f"Using published ether-parent {stable} instead of {fields.get('version')}.")
+          PY
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
