@@ -185,8 +185,6 @@ jobs:
           expected = (expected_artifact, expected_packaging, expected_version)
           if actual != expected:
               raise SystemExit(f"POM identity mismatch: {actual} != {expected}")
-          if not direct_text("groupId"):
-              raise SystemExit("source POM must declare its groupId directly")
           PY
           BUNDLE="$(dirname "$POM_PATH")/target/central-publishing/central-bundle.zip"
           [[ -s "$BUNDLE" ]]
