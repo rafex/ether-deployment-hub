@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 source_pom, registry_path, target_pom = sys.argv[1:]
 tree = ET.parse(source_pom)
 root = tree.getroot()
+ET.register_namespace("", "http://maven.apache.org/POM/4.0.0")
 local = lambda node: node.tag.rsplit("}", 1)[-1]
 properties = next((node for node in root if local(node) == "properties"), None)
 if properties is None:
