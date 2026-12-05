@@ -57,13 +57,15 @@ module_tree = ET.parse(pathlib.Path(workspace_root) / module_pom)
 module_root = module_tree.getroot()
 module_parent = next((node for node in module_root if local(node) == "parent"), None)
 if module_parent is None:
-    raise SystemExit("The module POM has no parent declaration.")
+    print("The module has no parent POM; no parent adjustment is needed.")
+    raise SystemExit(0)
 parent_fields = {local(node): (node.text or "").strip() for node in module_parent}
 if (parent_fields.get("groupId"), parent_fields.get("artifactId")) != (
     "dev.rafex.ether.parent",
     "ether-parent",
 ):
-    raise SystemExit("The module POM does not use the expected ether-parent coordinates.")
+    print("The module uses a different parent POM; keeping its declared parent.")
+    raise SystemExit(0)
 relative_path_node = next(
     (node for node in module_parent if local(node) == "relativePath"), None
 )
@@ -74,6 +76,32 @@ target_pom_path = pathlib.Path(target_pom).resolve()
 relative_path_node.text = os.path.relpath(
     target_pom_path, start=module_pom_path.parent
 )
+published_by_coordinates = {
+    (module["groupId"], module["artifactId"]): module["currentVersion"]
+    for module in modules
+    if module.get("published")
+    and module.get("groupId")
+    and module.get("artifactId")
+    and module.get("currentVersion")
+}
+for dependencies in (node for node in module_root if local(node) == "dependencies"):
+    for dependency in dependencies:
+        if local(dependency) != "dependency":
+            continue
+        fields = {local(node): node for node in dependency}
+        coordinate = (
+            (fields.get("groupId").text or "").strip() if fields.get("groupId") is not None else "",
+            (fields.get("artifactId").text or "").strip() if fields.get("artifactId") is not None else "",
+        )
+        stable = published_by_coordinates.get(coordinate)
+        if not stable:
+            continue
+        version_node = fields.get("version")
+        if version_node is None:
+            namespace = module_root.tag.split("}", 1)[0] + "}" if "}" in module_root.tag else ""
+            version_node = ET.SubElement(dependency, f"{namespace}version")
+        version_node.text = stable
+        print(f"Pinned internal dependency {coordinate[1]} to {stable}.")
 ET.register_namespace("", "http://maven.apache.org/POM/4.0.0")
 module_tree.write(module_pom_path, encoding="UTF-8", xml_declaration=True)
 print(f"Pointed the module POM to the prepared parent at {relative_path_node.text}.")
