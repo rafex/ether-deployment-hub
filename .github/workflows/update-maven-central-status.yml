@@ -14,6 +14,7 @@ env:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-status:
@@ -39,17 +40,11 @@ jobs:
       - name: Render README from template
         run: ./scripts/render-readme.sh "${{ steps.release.outputs.value }}"
 
-      - name: Commit and push if changed
+      - name: Submit and merge status update through a PR
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet README.md docs/maven-central-status.json docs/maven-central-status-table.md; then
-            echo "No status changes detected"
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md docs/maven-central-status.json docs/maven-central-status-table.md
-          git commit -m "docs: update Maven Central deployment status"
-          git pull --rebase --autostash origin main
-          git push origin main
+          bash scripts/create-main-update-pr.sh \
+            "docs: update Maven Central deployment status" \
+            README.md docs/maven-central-status.json docs/maven-central-status-table.md

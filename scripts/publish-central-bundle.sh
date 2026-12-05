@@ -62,6 +62,9 @@ if [[ ! "$RESPONSE" =~ ^[0-9a-fA-F-]{36}$ ]]; then
 fi
 
 DEPLOYMENT_ID="$RESPONSE"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'deployment_id=%s\n' "$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"
+fi
 echo "Central deployment submitted: $DEPLOYMENT_ID"
 
 for attempt in $(seq 1 120); do

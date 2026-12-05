@@ -27,6 +27,7 @@ env:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   release-plan:
@@ -340,20 +341,14 @@ jobs:
             ./release-artifacts/release-plan.json \
             ./releases/manifest.json
 
-      - name: Commit and push manifest updates if changed
+      - name: Submit and merge manifest updates through a PR
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet releases/manifest.json; then
-            echo "No manifest changes detected"
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add releases/manifest.json
-          git commit -m "release: update manifest after publish"
-          git pull --rebase --autostash origin main
-          git push origin main
+          bash scripts/create-main-update-pr.sh \
+            "release: update manifest after publish" \
+            releases/manifest.json
 
   # ────────────────────────────────────────────────────────────────────────────
   # Partial manifest sync — runs when update-manifest did not succeed.
@@ -410,16 +405,11 @@ jobs:
             ./releases/manifest.json \
             ./deploy-results
 
-      - name: Commit and push partial manifest update
+      - name: Submit and merge partial manifest update through a PR
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet releases/manifest.json; then
-            echo "No manifest changes — nothing to commit."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add releases/manifest.json
-          git commit -m "release: partial manifest sync after pipeline failure"
-          git pull --rebase --autostash origin main
-          git push origin main
+          bash scripts/create-main-update-pr.sh \
+            "release: partial manifest sync after pipeline failure" \
+            releases/manifest.json
