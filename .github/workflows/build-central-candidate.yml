@@ -7,17 +7,35 @@ on:
         description: Module name registered in the deployment hub manifest
         required: true
         type: string
+      artifact-id:
+        description: Maven artifactId declared by the module POM
+        required: true
+        type: string
+      artifact-packaging:
+        description: Maven packaging type (jar or pom)
+        required: false
+        default: jar
+        type: string
       pom-path:
         description: Maven POM path relative to the source repository root
         required: true
         type: string
-      bootstrap-parent-ref:
-        description: Optional ether-parent branch to install for pull request builds before the parent reaches Central
-        required: false
+      initial-version:
+        description: Latest version already published before automatic release calculation
+        required: true
         type: string
-        default: ""
+      hub-ref:
+        description: Immutable deployment hub commit providing the matching ether-parent POM
+        required: true
+        type: string
+    secrets:
+      GPG_PRIVATE_KEY_B64:
+        required: false
+      MAVEN_GPG_PASSPHRASE:
+        required: false
+
 permissions:
-  contents: write
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -28,87 +46,225 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout the release hub parent
+        if: inputs.module != 'ether-parent'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rafex/ether-deployment-hub
+          ref: ${{ inputs.hub-ref }}
+          path: hub
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "25"
           cache: maven
-      - name: Checkout bootstrap build parent
-        if: inputs.bootstrap-parent-ref != '' && github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: rafex/ether-parent
-          ref: ${{ inputs.bootstrap-parent-ref }}
-          path: .bootstrap/ether-parent
-      - name: Install bootstrap build parent for pull request verification
-        if: inputs.bootstrap-parent-ref != '' && github.event_name == 'pull_request'
-        run: mvn -B -ntp -f .bootstrap/ether-parent/ether-build-parent/pom.xml clean install -DskipTests
+      - name: Install matching ether-parent POM
+        if: inputs.module != 'ether-parent'
+        env:
+          MODULE_POM: ${{ inputs.pom-path }}
+        run: bash hub/scripts/install-candidate-parent.sh hub "$RUNNER_TEMP/candidate-parent" "$GITHUB_WORKSPACE" "$MODULE_POM"
       - name: Verify with Java 25
         env:
           POM_PATH: ${{ inputs.pom-path }}
         run: mvn -B -ntp -f "$POM_PATH" clean verify
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    concurrency:
+      group: central-candidate-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      release_required: ${{ steps.version.outputs.release_required }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Checkout the release hub parent
+        if: inputs.module != 'ether-parent'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rafex/ether-deployment-hub
+          ref: ${{ inputs.hub-ref }}
+          path: hub
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "25"
           cache: maven
-      - name: Build Central bundle without uploading
+      - name: Install matching ether-parent POM
+        if: inputs.module != 'ether-parent'
+        env:
+          MODULE_POM: ${{ inputs.pom-path }}
+        run: bash hub/scripts/install-candidate-parent.sh hub "$RUNNER_TEMP/candidate-parent" "$GITHUB_WORKSPACE" "$MODULE_POM"
+      - name: Calculate next SemVer from Conventional Commits
+        id: version
+        env:
+          INITIAL_VERSION: ${{ inputs.initial-version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          import re
+          import subprocess
+          import sys
+
+          def parse(value):
+              if not re.fullmatch(r"\d+\.\d+\.\d+", value):
+                  raise SystemExit(f"Invalid initial/release version: {value}")
+              return tuple(map(int, value.split(".")))
+
+          initial = parse(os.environ["INITIAL_VERSION"])
+          tags = subprocess.check_output(
+              ["git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-version:refname"],
+              text=True,
+          ).splitlines()
+          latest = next((tag[1:] for tag in tags if re.fullmatch(r"v\d+\.\d+\.\d+", tag)), None)
+          base = max(initial, parse(latest)) if latest else initial
+          if latest:
+              rev_range = f"v{latest}..HEAD"
+          else:
+              rev_range = "HEAD"
+          subjects = subprocess.check_output(
+              ["git", "log", "--format=%s%n%b%x00", rev_range], text=True
+          ).split("\x00")
+          breaking = any("BREAKING CHANGE:" in item or re.search(r"^[a-z]+(?:\([^)]*\))?!:", item, re.M) for item in subjects)
+          minor = any(re.search(r"^feat(?:\([^)]*\))?:", item, re.M) for item in subjects)
+          patch = any(re.search(r"^(?:fix|perf)(?:\([^)]*\))?:", item, re.M) for item in subjects)
+          if breaking:
+              version = (base[0] + 1, 0, 0)
+          elif minor:
+              version = (base[0], base[1] + 1, 0)
+          elif patch:
+              version = (base[0], base[1], base[2] + 1)
+          else:
+              print("release_required=false")
+              print("No feat/fix/perf commit found; no release candidate is needed.", file=sys.stderr)
+              raise SystemExit(0)
+          value = ".".join(map(str, version))
+          print("release_required=true")
+          print(f"version={value}")
+          print(f"Calculated v{value} from {len(subjects)} commit entries after {base}.", file=sys.stderr)
+          PY
+      - name: Stop when changes do not require a release
+        if: steps.version.outputs.release_required != 'true'
+        run: echo "No SemVer release candidate is needed for this push."
+      - name: Import module GPG signing key
+        if: steps.version.outputs.release_required == 'true'
+        env:
+          GPG_PRIVATE_KEY_B64: ${{ secrets.GPG_PRIVATE_KEY_B64 }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${GPG_PRIVATE_KEY_B64:?GPG_PRIVATE_KEY_B64 must be configured in this module repository}"
+          : "${MAVEN_GPG_PASSPHRASE:?MAVEN_GPG_PASSPHRASE must be configured in this module repository}"
+          export GNUPGHOME="$RUNNER_TEMP/module-signing-gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s' "$GPG_PRIVATE_KEY_B64" | base64 --decode | gpg --batch --import
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+      - name: Set release version in the isolated build checkout
+        if: steps.version.outputs.release_required == 'true'
         env:
           POM_PATH: ${{ inputs.pom-path }}
-        run: mvn -B -ntp -f "$POM_PATH" -Pdeploy clean source:jar javadoc:jar deploy -DskipUpload=true -Dgpg.skip=true
+          VERSION: ${{ steps.version.outputs.version }}
+        run: mvn -B -ntp -f "$POM_PATH" org.codehaus.mojo:versions-maven-plugin:2.21.0:set -DnewVersion="$VERSION" -DprocessAllModules=false -DgenerateBackupPoms=false
+      - name: Build Central bundle without uploading
+        if: steps.version.outputs.release_required == 'true'
+        env:
+          POM_PATH: ${{ inputs.pom-path }}
+          ARTIFACT_PACKAGING: ${{ inputs.artifact-packaging }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [[ "$ARTIFACT_PACKAGING" == "pom" ]]; then
+            mvn -B -ntp -f "$POM_PATH" -Pdeploy clean deploy \
+              -DskipUpload=true -Dgpg.passphrase="$MAVEN_GPG_PASSPHRASE" -DskipTests
+          else
+            mvn -B -ntp -f "$POM_PATH" -Pdeploy clean source:jar javadoc:jar deploy \
+              -DskipUpload=true -Dgpg.passphrase="$MAVEN_GPG_PASSPHRASE" -DskipTests
+          fi
       - name: Validate candidate identity and bundle
+        if: steps.version.outputs.release_required == 'true'
         id: metadata
         env:
           MODULE: ${{ inputs.module }}
+          ARTIFACT_ID: ${{ inputs.artifact-id }}
+          ARTIFACT_PACKAGING: ${{ inputs.artifact-packaging }}
           POM_PATH: ${{ inputs.pom-path }}
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${TAG#v}"
-          [[ "$TAG" == "v$VERSION" && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          python3 - "$POM_PATH" "$MODULE" "$VERSION" <<'PY'
+          python3 - "$POM_PATH" "$ARTIFACT_ID" "$ARTIFACT_PACKAGING" "$VERSION" <<'PY'
           import sys
           from xml.etree import ElementTree
-          pom_path, expected_artifact, expected_version = sys.argv[1:]
+          pom_path, expected_artifact, expected_packaging, expected_version = sys.argv[1:]
           root = ElementTree.parse(pom_path).getroot()
           def direct_text(name):
               return next((item.text for item in root if item.tag.rsplit("}", 1)[-1] == name), None)
-          actual = (direct_text("artifactId"), direct_text("version"))
-          expected = (expected_artifact, expected_version)
+          packaging = direct_text("packaging") or "jar"
+          actual = (direct_text("artifactId"), packaging, direct_text("version"))
+          expected = (expected_artifact, expected_packaging, expected_version)
           if actual != expected:
-              raise SystemExit(f"tag/POM identity mismatch: {actual} != {expected}")
-          if not direct_text("groupId"):
-              raise SystemExit("source POM must declare its groupId directly")
+              raise SystemExit(f"POM identity mismatch: {actual} != {expected}")
           PY
           BUNDLE="$(dirname "$POM_PATH")/target/central-publishing/central-bundle.zip"
           [[ -s "$BUNDLE" ]]
+          unzip -tq "$BUNDLE" >/dev/null
+          python3 - "$BUNDLE" <<'PY'
+          import sys
+          import zipfile
+
+          bundle = sys.argv[1]
+          artifact_id = "${{ inputs.artifact-id }}"
+          version = "${{ steps.version.outputs.version }}"
+          packaging = "${{ inputs.artifact-packaging }}"
+          with zipfile.ZipFile(bundle) as archive:
+              names = set(archive.namelist())
+          if packaging == "pom":
+              artifacts = [name for name in names if name.endswith(f"/{artifact_id}-{version}.pom")]
+          else:
+              artifacts = [
+                  name for name in names
+                  if name.endswith((".pom", ".jar", ".war", ".zip"))
+                  and not name.endswith(".asc")
+              ]
+          missing = sorted(name for name in artifacts if f"{name}.asc" not in names)
+          if not artifacts or missing:
+              raise SystemExit(f"Central bundle contains unsigned artifacts: {missing or 'no Maven artifacts found'}")
+          PY
           SHA256="$(sha256sum "$BUNDLE" | cut -d' ' -f1)"
           printf '%s  %s\n' "$SHA256" "$(basename "$BUNDLE")" > "${BUNDLE}.sha256"
           {
-            echo "version=$VERSION"
             echo "bundle=$BUNDLE"
             echo "sha256=$SHA256"
+            echo "tag=v$VERSION"
           } >> "$GITHUB_OUTPUT"
+      - name: Attest the exact Central bundle
+        if: steps.version.outputs.release_required == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.metadata.outputs.bundle }}
       - name: Create immutable GitHub release candidate
+        if: steps.version.outputs.release_required == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           MODULE: ${{ inputs.module }}
-          VERSION: ${{ steps.metadata.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.metadata.outputs.tag }}
           BUNDLE: ${{ steps.metadata.outputs.bundle }}
           EXPECTED_SHA256: ${{ steps.metadata.outputs.sha256 }}
         run: |
           set -euo pipefail
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             mkdir -p "$RUNNER_TEMP/existing-release"
-            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
               --pattern 'central-bundle.zip*' --dir "$RUNNER_TEMP/existing-release"
             EXISTING_SHA256="$(sha256sum "$RUNNER_TEMP/existing-release/central-bundle.zip" | cut -d' ' -f1)"
             [[ "$EXISTING_SHA256" == "$EXPECTED_SHA256" ]] || {
@@ -116,9 +272,8 @@ jobs:
               exit 1
             }
           else
-            gh release create "$GITHUB_REF_NAME" "$BUNDLE" \
-              "${BUNDLE}.sha256" \
-              --repo "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" "$BUNDLE" "${BUNDLE}.sha256" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
               --title "$MODULE $VERSION Central candidate" \
-              --notes "Signed Maven Central bundle produced by the Java 25 release workflow."
+              --notes "Java 25 build candidate. Provenance is recorded by a GitHub artifact attestation."
           fi

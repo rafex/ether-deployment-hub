@@ -19,6 +19,7 @@ env:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   generate-catalog:
@@ -37,17 +38,11 @@ jobs:
       - name: Generate docs/catalog.json
         run: ./scripts/generate-catalog.sh
 
-      - name: Commit and push if changed
+      - name: Submit and merge catalog update through a PR
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -f docs/catalog.json ] && git diff --quiet docs/catalog.json; then
-            echo "No catalog changes detected"
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/catalog.json
-          git commit -m "docs: regenerate catalog.json"
-          git pull --rebase --autostash origin main
-          git push origin main
+          bash scripts/create-main-update-pr.sh \
+            "docs: regenerate catalog.json" \
+            docs/catalog.json
